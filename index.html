@@ -152,6 +152,7 @@ select{
 }
 select:focus-visible,textarea:focus-visible{outline:4px solid var(--live); outline-offset:2px}
 .field{margin-top:22px}
+#balance{margin:0 0 18px; padding:12px 16px; border-radius:12px; background:var(--panel); color:var(--ink); font-size:20px; font-weight:600}
 .check{display:flex; align-items:center; gap:12px; min-height:48px; margin:0; cursor:pointer}
 .check input{width:28px; height:28px; min-height:0; flex:none; accent-color:var(--live)}
 .check + p{margin-top:0}
@@ -191,6 +192,7 @@ select:focus-visible,textarea:focus-visible{outline:4px solid var(--live); outli
 <dialog id="set" aria-labelledby="setTitle">
   <form method="dialog" id="setForm">
     <h2 id="setTitle">設定</h2>
+    <p id="balance" role="status" hidden></p>
     <label for="key">Soniox の APIキー</label>
     <input id="key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
     <p id="keyErr" role="alert" hidden></p>
@@ -208,6 +210,11 @@ select:focus-visible,textarea:focus-visible{outline:4px solid var(--live); outli
       <label for="limit">自動で止まるまでの時間</label>
       <select id="limit"></select>
       <p>録音中に変えても、すぐに反映されます。（）内は、その時間いっぱい使った時の料金の目安です。</p>
+    </div>
+    <div class="field">
+      <label for="org">残高を見るためのキー（なくても使えます）</label>
+      <input id="org" type="password" placeholder="snx_org_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <p>Soniox の「組織キー」です。残高を見る権限だけを付けて作ってください。上の APIキーとは別のもので、この端末にだけ保存されます。</p>
     </div>
     <div class="row">
       <button type="submit" class="main">保存する</button>
@@ -241,6 +248,7 @@ const MODEL     = "stt-rt-v6";              // Soniox のリアルタイム用�
 const LANGS     = ["ja"];                   // 話される言語
 const PARA_LEN  = 60;                       // 同じ人が話し続けた時、この文字数を超えた文の終わりで段落を分ける
 const SIZE      = { min: 24, max: 120, start: 44 };  // 文字サイズ（px）
+const URL_BAL   = "https://api.soniox.com/v1/organization/balance";
 const URL_WS    = "wss://stt-rt.soniox.com/transcribe-websocket";
 
 const $ = id => document.getElementById(id);
@@ -252,7 +260,7 @@ const store = {
   set(k, v){ mem[k] = v; try { localStorage.setItem(k, v); } catch {} },
   del(k){ delete mem[k]; try { localStorage.removeItem(k); } catch {} }
 };
-const K_KEY = "moji.sonioxKey", K_SIZE = "moji.size", K_TERMS = "moji.terms", K_SPLIT = "moji.split", K_LIMIT = "moji.limit";
+const K_KEY = "moji.sonioxKey", K_SIZE = "moji.size", K_TERMS = "moji.terms", K_SPLIT = "moji.split", K_LIMIT = "moji.limit", K_ORG = "moji.sonioxOrgKey";
 const limitMin = () => LIMITS.find(m => m === Number(store.get(K_LIMIT))) ?? LIMIT_START;
 const minText = m => m % 60 ? m + "分" : m / 60 + "時間";
 const splitOn = () => store.get(K_SPLIT) !== "0";
@@ -613,20 +621,39 @@ function openSettings(){
   keyError(""); $("key").value = store.get(K_KEY) || "";
   $("terms").value = store.get(K_TERMS) || ""; $("split").checked = splitOn();
   $("limit").value = limitMin();
+  $("org").value = store.get(K_ORG) || ""; showBalance();
   $("delKey").hidden = !store.get(K_KEY);
   $("set").showModal();
+}
+/* 残高。設定を開いた時と、残高用のキーを新しく保存した時に調べる */
+const cleanKey = id => $(id).value.replace(/\s+/g, "");
+let asked = 0;
+async function showBalance(){
+  const key = cleanKey("org"), n = ++asked, show = t => { if (n === asked) { $("balance").textContent = t; $("balance").hidden = !t; } };
+  if (!key) return show("");
+  show("残高を調べています…");
+  try {
+    const r = await fetch(URL_BAL, { headers: { Authorization: "Bearer " + key }, cache: "no-store", signal: AbortSignal.timeout(10000) });
+    if (r.status === 401 || r.status === 403) return show("残高を見られません。残高用のキーと、その権限を確認してください。");
+    const usd = r.ok ? parseFloat((await r.json()).available_balance_usd) : NaN;
+    if (!Number.isFinite(usd)) return show("残高を調べられませんでした。");
+    const hours = Math.max(0, usd) / USD_HOUR;
+    show(`残高 ${usd.toFixed(2)}ドル（あと約${hours < 1 ? Math.floor(hours * 60) + "分" : Math.floor(hours) + "時間"}）`);
+  } catch (e) { console.warn(e); show("残高を調べられませんでした。"); }
 }
 $("openSet").onclick = openSettings;
 $("closeSet").onclick = () => $("set").close();
 $("delKey").onclick = () => { store.del(K_KEY); $("key").value = ""; $("delKey").hidden = true; };
 $("setForm").onsubmit = e => {
-  const k = $("key").value.replace(/\s+/g, "");
+  const k = cleanKey("key"), org = cleanKey("org");
   if (!/^[\w!#$%&'*+.^`|~-]+$/.test(k)) {
     e.preventDefault();
     return keyError(k ? "使えない文字が入っています。キーだけを貼り付けてください。" : "APIキーを入力してください。");
   }
   store.set(K_KEY, k); store.set(K_TERMS, $("terms").value.trim()); store.set(K_SPLIT, $("split").checked ? "1" : "0");
   store.set(K_LIMIT, $("limit").value);
+  if (org && org !== store.get(K_ORG)) { e.preventDefault(); showBalance(); $("set").scrollTop = 0; }   // 閉じずに、残高を見せる
+  if (org) store.set(K_ORG, org); else store.del(K_ORG);
   message("");
   if (state === "recording") { deadline = began + limitMin() * 60000; tick(); }   // 録音中でも、すぐに反映する
 };
