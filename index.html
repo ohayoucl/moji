@@ -142,8 +142,18 @@ input{
   width:100%; min-height:56px; padding:8px 14px; font:400 18px/1.4 ui-monospace,Menlo,Consolas,monospace;
   border:2px solid var(--line); border-radius:12px; background:var(--bg); color:var(--ink);
 }
+textarea{
+  display:block; width:100%; min-height:112px; padding:10px 14px; font:inherit; font-weight:400; resize:vertical;
+  border:2px solid var(--line); border-radius:12px; background:var(--bg); color:var(--ink);
+}
+textarea:focus-visible{outline:4px solid var(--live); outline-offset:2px}
+.field{margin-top:22px}
+.check{display:flex; align-items:center; gap:12px; min-height:48px; margin:0; cursor:pointer}
+.check input{width:28px; height:28px; min-height:0; flex:none; accent-color:var(--live)}
+.check + p{margin-top:0}
 .row{display:flex; flex-wrap:wrap; gap:10px; margin-top:20px}
-.row .main{background:var(--ink); color:var(--bg); border-color:var(--ink); flex:1}
+.row button{white-space:nowrap}
+.row .main{background:var(--ink); color:var(--bg); border-color:var(--ink); flex:1 0 100%}
 </style>
 </head>
 <body>
@@ -181,6 +191,15 @@ input{
     <input id="key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
     <p id="keyErr" role="alert" hidden></p>
     <p>この端末のブラウザにだけ保存され、次回からは入力不要です。</p>
+    <div class="field">
+      <label for="terms">よく出る言葉（1行に1つ）</label>
+      <textarea id="terms" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="家族の名前、地名、病院や薬の名前など"></textarea>
+      <p>登録した言葉を、聞き取りの手がかりにします。録音中は Soniox に送られます。</p>
+    </div>
+    <div class="field">
+      <label class="check"><input id="split" type="checkbox">話している人を分ける</label>
+      <p>間違いが多くて読みにくい時は、外してください。次の録音から変わります。</p>
+    </div>
     <div class="row">
       <button type="submit" class="main">保存する</button>
       <button type="button" id="closeSet">閉じる</button>
@@ -222,7 +241,9 @@ const store = {
   set(k, v){ mem[k] = v; try { localStorage.setItem(k, v); } catch {} },
   del(k){ delete mem[k]; try { localStorage.removeItem(k); } catch {} }
 };
-const K_KEY = "moji.sonioxKey", K_SIZE = "moji.size";
+const K_KEY = "moji.sonioxKey", K_SIZE = "moji.size", K_TERMS = "moji.terms", K_SPLIT = "moji.split";
+const splitOn = () => store.get(K_SPLIT) !== "0";
+const termList = () => [...new Set((store.get(K_TERMS) || "").split(/[\n、，,]/).map(t => t.trim()).filter(Boolean))];
 
 /* ===== 文字の表示 ===== */
 const view = $("view");
@@ -465,10 +486,13 @@ function connect(){
 
   sock.onopen = () => {
     if (sock !== ws) return;
+    const split = splitOn(), terms = termList();
     sock.send(JSON.stringify({
       model: MODEL, audio_format: "pcm_s16le", sample_rate: mic?.rate ?? 16000, num_channels: 1,
       language_hints: LANGS,
-      enable_speaker_diarization: true   // 発話の区切りの自動検出は、話者分離の精度を下げるため使わない
+      enable_speaker_diarization: split,
+      enable_endpoint_detection: !split,   // 発話の区切りの自動検出は、話者分離の精度を下げるため、同時には使わない
+      ...(terms.length && { context: { terms } })
     }));
     queue.forEach(b => sock.send(b)); queue = [];
     session++; ready = true; everOpen = true; lastMsg = Date.now();
@@ -574,6 +598,7 @@ $("rec").onclick = () => state === "recording" ? stop() : state === "idle" && st
 function keyError(t){ $("keyErr").textContent = t || ""; $("keyErr").hidden = !t; }
 function openSettings(){
   keyError(""); $("key").value = store.get(K_KEY) || "";
+  $("terms").value = store.get(K_TERMS) || ""; $("split").checked = splitOn();
   $("delKey").hidden = !store.get(K_KEY);
   $("set").showModal();
 }
@@ -586,7 +611,8 @@ $("setForm").onsubmit = e => {
     e.preventDefault();
     return keyError(k ? "使えない文字が入っています。キーだけを貼り付けてください。" : "APIキーを入力してください。");
   }
-  store.set(K_KEY, k); message("");
+  store.set(K_KEY, k); store.set(K_TERMS, $("terms").value.trim()); store.set(K_SPLIT, $("split").checked ? "1" : "0");
+  message("");
 };
 
 slider.value = posOf(Math.min(SIZE.max, Math.max(SIZE.min, Number(store.get(K_SIZE)) || SIZE.start)));
