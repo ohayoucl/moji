@@ -146,7 +146,11 @@ textarea{
   display:block; width:100%; min-height:112px; padding:10px 14px; font:inherit; font-weight:400; resize:vertical;
   border:2px solid var(--line); border-radius:12px; background:var(--bg); color:var(--ink);
 }
-textarea:focus-visible{outline:4px solid var(--live); outline-offset:2px}
+select{
+  width:100%; min-height:56px; padding:8px 14px; font:inherit; font-weight:400;
+  border:2px solid var(--line); border-radius:12px; background:var(--bg); color:var(--ink);
+}
+select:focus-visible,textarea:focus-visible{outline:4px solid var(--live); outline-offset:2px}
 .field{margin-top:22px}
 .check{display:flex; align-items:center; gap:12px; min-height:48px; margin:0; cursor:pointer}
 .check input{width:28px; height:28px; min-height:0; flex:none; accent-color:var(--live)}
@@ -200,6 +204,11 @@ textarea:focus-visible{outline:4px solid var(--live); outline-offset:2px}
       <label class="check"><input id="split" type="checkbox">話している人を分ける</label>
       <p>間違いが多くて読みにくい時は、外してください。次の録音から変わります。</p>
     </div>
+    <div class="field">
+      <label for="limit">自動で止まるまでの時間</label>
+      <select id="limit"></select>
+      <p>録音中に変えても、すぐに反映されます。（）内は、その時間いっぱい使った時の料金の目安です。</p>
+    </div>
     <div class="row">
       <button type="submit" class="main">保存する</button>
       <button type="button" id="closeSet">閉じる</button>
@@ -225,7 +234,9 @@ textarea:focus-visible{outline:4px solid var(--live); outline-offset:2px}
 "use strict";
 {
 /* ===== 変更しやすい設定 ===== */
-const LIMIT_MIN = 15;                       // 自動で止まるまでの分数
+const LIMITS    = [15, 30, 60, 120, 180];   // 自動で止まるまでの分数の選択肢（Soniox の上限は1回300分）
+const LIMIT_START = 60;                     // 最初に選ばれている分数
+const USD_HOUR  = 0.12;                     // 1時間あたりのおよその料金（ドル）
 const MODEL     = "stt-rt-v6";              // Soniox のリアルタイム用モデル
 const LANGS     = ["ja"];                   // 話される言語
 const PARA_LEN  = 60;                       // 同じ人が話し続けた時、この文字数を超えた文の終わりで段落を分ける
@@ -241,7 +252,9 @@ const store = {
   set(k, v){ mem[k] = v; try { localStorage.setItem(k, v); } catch {} },
   del(k){ delete mem[k]; try { localStorage.removeItem(k); } catch {} }
 };
-const K_KEY = "moji.sonioxKey", K_SIZE = "moji.size", K_TERMS = "moji.terms", K_SPLIT = "moji.split";
+const K_KEY = "moji.sonioxKey", K_SIZE = "moji.size", K_TERMS = "moji.terms", K_SPLIT = "moji.split", K_LIMIT = "moji.limit";
+const limitMin = () => LIMITS.find(m => m === Number(store.get(K_LIMIT))) ?? LIMIT_START;
+const minText = m => m % 60 ? m + "分" : m / 60 + "時間";
 const splitOn = () => store.get(K_SPLIT) !== "0";
 const termList = () => [...new Set((store.get(K_TERMS) || "").split(/[\n、，,]/).map(t => t.trim()).filter(Boolean))];
 
@@ -467,7 +480,7 @@ document.addEventListener("visibilitychange", () => {
 
 /* ===== Soniox との通信 ===== */
 let ws = null, ready = false, queue = [], tries = 0, everOpen = false, lastMsg = 0;
-let deadline = 0, ticker = 0, retry = 0, finishTimer = 0, stopNote = "";
+let began = 0, deadline = 0, ticker = 0, retry = 0, finishTimer = 0, stopNote = "";
 
 const FATAL = {
   400: "設定に問題があり、つながりませんでした。",
@@ -544,7 +557,7 @@ function tick(){
   if (state !== "recording") return;
   const rest = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
   $("left").textContent = `残り ${Math.floor(rest / 60)}:${String(rest % 60).padStart(2, "0")}`;
-  if (rest === 0) return stop(`${LIMIT_MIN}分たったので、止まりました。続けるときは「録音開始」を押してください。`);
+  if (rest === 0) return stop(`${minText(limitMin())}たったので、止まりました。続けるときは「録音開始」を押してください。`);
   if (ws && Date.now() - lastMsg > 15000) return lost();             // 応答なし
   if (ready && ++beat % 5 === 0) ws.send('{"type":"ping"}');
 }
@@ -568,7 +581,7 @@ async function start(){
       e.name === "NotReadableError" ? "ほかのアプリがマイクを使っています。閉じてから、もう一度押してください。" :
       "マイクを開始できませんでした。（" + e.name + "）");
   }
-  deadline = Date.now() + LIMIT_MIN * 60000;
+  began = Date.now(); deadline = began + limitMin() * 60000;
   setState("recording");
   tick();
   ticker = setInterval(tick, 1000);
@@ -599,6 +612,7 @@ function keyError(t){ $("keyErr").textContent = t || ""; $("keyErr").hidden = !t
 function openSettings(){
   keyError(""); $("key").value = store.get(K_KEY) || "";
   $("terms").value = store.get(K_TERMS) || ""; $("split").checked = splitOn();
+  $("limit").value = limitMin();
   $("delKey").hidden = !store.get(K_KEY);
   $("set").showModal();
 }
@@ -612,8 +626,11 @@ $("setForm").onsubmit = e => {
     return keyError(k ? "使えない文字が入っています。キーだけを貼り付けてください。" : "APIキーを入力してください。");
   }
   store.set(K_KEY, k); store.set(K_TERMS, $("terms").value.trim()); store.set(K_SPLIT, $("split").checked ? "1" : "0");
+  store.set(K_LIMIT, $("limit").value);
   message("");
+  if (state === "recording") { deadline = began + limitMin() * 60000; tick(); }   // 録音中でも、すぐに反映する
 };
+for (const m of LIMITS) $("limit").add(new Option(`${minText(m)}（約${(USD_HOUR * m / 60).toFixed(2)}ドル）`, m));
 
 slider.value = posOf(Math.min(SIZE.max, Math.max(SIZE.min, Number(store.get(K_SIZE)) || SIZE.start)));
 applySize();
