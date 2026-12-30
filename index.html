@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="文字おこし">
+<title>文字おこし</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:#ffffff; --ink:#0d1117; --sub:#475160; --line:#c3cad3; --panel:#eef1f5;
+  --live:#0a4a9e; --rec:#c2241a; --rec-ink:#ffffff; --stop:#0d1117; --stop-ink:#ffffff;
+  --warn-bg:#fff0b8; --warn-ink:#3d2e00;
+  --size:44px;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#000000; --ink:#ffffff; --sub:#b4bdc9; --line:#3a4350; --panel:#171c23;
+    --live:#ffe04a; --rec:#d6362b; --rec-ink:#ffffff; --stop:#ffffff; --stop-ink:#000000;
+    --warn-bg:#4a3a00; --warn-ink:#fff0b8;
+  }
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{
+  margin:0; height:100vh; height:100dvh; overflow:hidden; display:flex; flex-direction:column;
+  background:var(--bg); color:var(--ink);
+  font:600 18px/1.5 "BIZ UDPGothic","Hiragino Sans","Noto Sans JP","Noto Sans CJK JP",sans-serif;
+  -webkit-text-size-adjust:100%;
+}
+button{
+  font:inherit; color:inherit; border:2px solid var(--line); background:var(--panel);
+  border-radius:14px; min-height:56px; padding:6px 14px; cursor:pointer; touch-action:manipulation;
+}
+button:focus-visible,input:focus-visible{outline:4px solid var(--live); outline-offset:2px}
+button:disabled{opacity:.45; cursor:default}
+
+/* 上の帯：状態と残り時間 */
+header{
+  display:flex; align-items:center; gap:12px; border-bottom:2px solid var(--line);
+  padding:calc(8px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) 8px calc(14px + env(safe-area-inset-left));
+}
+#dot{width:16px; height:16px; border-radius:50%; background:var(--line); flex:none; margin:0 6px}
+.recording #dot{background:var(--rec); transform:scale(var(--level,1)); transition:transform .1s linear}
+#state{font-size:20px}
+#left{margin-left:auto; font-size:20px; font-variant-numeric:tabular-nums; white-space:nowrap}
+#openSet{min-height:48px; font-size:16px; margin-left:auto}
+#left:not(:empty) + #openSet{margin-left:0}
+
+#msg{background:var(--warn-bg); color:var(--warn-ink); padding:12px 18px; font-size:20px}
+
+/* 文字の表示 */
+#view{
+  height:100%; overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch;
+  padding:20px calc(20px + env(safe-area-inset-right)) 28px calc(20px + env(safe-area-inset-left));
+}
+#view p{
+  margin:0 0 .55em; font-size:var(--size); line-height:1.5;
+  line-break:strict; word-break:auto-phrase; overflow-wrap:anywhere;
+}
+#view .live{color:var(--live)}
+#empty{color:var(--sub)}
+#stage{position:relative; flex:1; min-height:0}
+header,#msg,footer{flex:none}
+#toEnd{
+  position:absolute; right:16px; bottom:14px; background:var(--ink); color:var(--bg); border-color:var(--ink);
+}
+
+/* 下の操作：指が画面下端のスワイプと重ならないよう、スライダーを上に置く */
+footer{
+  display:grid; gap:12px 16px; border-top:2px solid var(--line);
+  grid-template:"size clear" auto "rec rec" auto / minmax(0,1fr) auto;
+  padding:12px calc(14px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
+}
+#rec{
+  grid-area:rec; min-height:84px; font-size:30px; font-weight:700; border-radius:20px;
+  background:var(--rec); border-color:var(--rec); color:var(--rec-ink);
+}
+.recording #rec{background:var(--stop); border-color:var(--stop); color:var(--stop-ink)}
+#clear{grid-area:clear; white-space:nowrap}
+
+/* 文字サイズ：右へ行くほど太くなる帯の上で、つまみを動かす */
+.size{grid-area:size; display:flex; align-items:center; gap:10px; margin:0; line-height:1; user-select:none; -webkit-user-select:none}
+.size .s{font-size:18px} .size .l{font-size:36px}
+.track{position:relative; flex:1; height:56px; --t:44px; --at:calc(var(--t) / 2 + var(--p,.4) * (100% - var(--t)))}
+.track::before{
+  content:""; position:absolute; inset:12px 0; clip-path:polygon(0 44%,100% 0,100% 100%,0 56%);
+  background:linear-gradient(90deg,var(--ink) var(--at),var(--line) var(--at));
+}
+.track input{
+  -webkit-appearance:none; appearance:none; position:absolute; inset:0; width:100%; height:100%; min-height:0;
+  margin:0; padding:0; border:0; border-radius:28px; background:none; cursor:pointer; touch-action:none;
+}
+.track input::-webkit-slider-runnable-track{height:56px; background:none}
+.track input::-webkit-slider-thumb{
+  -webkit-appearance:none; width:44px; height:44px; margin-top:6px; border-radius:50%;
+  background:var(--bg); border:5px solid var(--ink);
+}
+.track input::-moz-range-track{height:56px; background:none}
+.track input::-moz-range-thumb{box-sizing:border-box; width:44px; height:44px; border-radius:50%; background:var(--bg); border:5px solid var(--ink)}
+
+@media (min-width:700px),(orientation:landscape){
+  footer{grid-template:"rec size clear" auto / minmax(0,1fr) minmax(220px,380px) auto; align-items:center; column-gap:20px}
+  #rec{min-height:64px; font-size:26px}
+}
+@media (max-height:480px){
+  header{padding-block:4px} #openSet{min-height:44px}
+  footer{padding-top:6px; padding-bottom:calc(6px + env(safe-area-inset-bottom))}
+  #rec,#clear{min-height:48px}
+  #view{padding-block:8px}
+}
+@media (prefers-reduced-motion:reduce){.recording #dot{transform:none; transition:none}}
+
+dialog{
+  width:min(520px,calc(100vw - 32px)); border:0; border-radius:18px; padding:24px;
+  background:var(--bg); color:var(--ink); box-shadow:0 12px 60px rgb(0 0 0 / .45);
+}
+dialog::backdrop{background:rgb(0 0 0 / .55)}
+dialog h2{margin:0 0 14px; font-size:24px}
+dialog p{margin:10px 0 0; font-size:16px; font-weight:400; color:var(--sub)}
+#keyErr{color:var(--rec); font-weight:600}
+@media (prefers-color-scheme:dark){ #keyErr{color:#ff8a80} }
+label{display:block; margin-bottom:6px}
+input{
+  width:100%; min-height:56px; padding:8px 14px; font:400 18px/1.4 ui-monospace,Menlo,Consolas,monospace;
+  border:2px solid var(--line); border-radius:12px; background:var(--bg); color:var(--ink);
+}
+.row{display:flex; flex-wrap:wrap; gap:10px; margin-top:20px}
+.row .main{background:var(--ink); color:var(--bg); border-color:var(--ink); flex:1}
+</style>
+</head>
+<body>
+
+<header>
+  <span id="dot" aria-hidden="true"></span>
+  <span id="state" role="status">停止中</span>
+  <span id="left"></span>
+  <button id="openSet" type="button">設定</button>
+</header>
+
+<div id="msg" role="alert" hidden></div>
+
+<div id="stage">
+  <main id="view" role="log" aria-live="off" aria-label="文字おこしの結果" tabindex="-1">
+    <p id="empty">「録音開始」を押すと、話した言葉がここに出ます。</p>
+  </main>
+  <button id="toEnd" type="button" hidden>最新の文字へ</button>
+</div>
+
+<footer>
+  <div class="size">
+    <span class="s" aria-hidden="true">あ</span>
+    <div class="track"><input id="size" type="range" min="0" max="100" step="1" aria-label="文字の大きさ"></div>
+    <span class="l" aria-hidden="true">あ</span>
+  </div>
+  <button id="clear" type="button">消す</button>
+  <button id="rec" type="button">録音開始</button>
+</footer>
+
+<dialog id="set" aria-labelledby="setTitle">
+  <form method="dialog" id="setForm">
+    <h2 id="setTitle">設定</h2>
+    <label for="key">Soniox の APIキー</label>
+    <input id="key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <p id="keyErr" role="alert" hidden></p>
+    <p>この端末のブラウザにだけ保存され、次回からは入力不要です。</p>
+    <div class="row">
+      <button type="submit" class="main">保存する</button>
+      <button type="button" id="closeSet">閉じる</button>
+      <button type="button" id="delKey">キーを消去</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+"use strict";
+{
+/* ===== 変更しやすい設定 ===== */
+const LIMIT_MIN = 15;                       // 自動で止まるまでの分数
+const MODEL     = "stt-rt-v6";              // Soniox のリアルタイム用モデル
+const LANGS     = ["ja"];                   // 話される言語
+const SIZE      = { min: 24, max: 120, start: 44 };  // 文字サイズ（px）
+const URL_WS    = "wss://stt-rt.soniox.com/transcribe-websocket";
+
+const $ = id => document.getElementById(id);
+
+/* ===== 保存（使えない環境ではその場限り） ===== */
+const mem = {};
+const store = {
+  get(k){ try { return localStorage.getItem(k) ?? mem[k] ?? null; } catch { return mem[k] ?? null; } },
+  set(k, v){ mem[k] = v; try { localStorage.setItem(k, v); } catch {} },
+  del(k){ delete mem[k]; try { localStorage.removeItem(k); } catch {} }
+};
+const K_KEY = "moji.sonioxKey", K_SIZE = "moji.size";
+
+/* ===== 文字の表示 ===== */
+const view = $("view");
+let stick = true;      // 一番下に追従するか
+let cur = null;        // 書き込み中の段落 {p, fin, live}
+
+function toBottom(){ view.scrollTop = view.scrollHeight; }
+function follow(){ if (stick) toBottom(); $("toEnd").hidden = stick; }
+let vw = 0, vh = 0;    // 画面の回転などによるスクロールを、手での操作と区別する
+view.addEventListener("scroll", () => {
+  if (view.clientWidth !== vw || view.clientHeight !== vh) return;
+  stick = view.scrollHeight - view.scrollTop - view.clientHeight < 60;
+  $("toEnd").hidden = stick;
+}, { passive: true });
+$("toEnd").onclick = () => { stick = true; follow(); };
+new ResizeObserver(() => { vw = view.clientWidth; vh = view.clientHeight; follow(); }).observe(view);
+
+function para(){
+  if (!cur) {
+    $("empty").hidden = true;
+    const p = document.createElement("p"), fin = document.createElement("span"), live = document.createElement("span");
+    live.className = "live";
+    p.append(fin, live);
+    view.append(p);
+    cur = { p, fin, live };
+  }
+  return cur;
+}
+function addFinal(text){
+  if (!cur) text = text.trimStart();
+  if (text) para().fin.textContent += text;
+}
+function setLive(text){
+  if (!cur) text = text.trimStart();
+  if (text || cur) para().live.textContent = text;
+}
+function endPara(){
+  if (!cur) return;
+  cur.live.textContent = "";
+  if (!cur.fin.textContent.trim()) cur.p.remove();
+  cur = null;
+}
+function commitLive(){          // 通信が切れた時、未確定の文字を残す
+  if (cur) { cur.fin.textContent += cur.live.textContent; endPara(); }
+}
+function showTokens(tokens){
+  let live = "";
+  if (cur) cur.live.textContent = "";
+  for (const t of tokens) {
+    if (t.text === "<end>") { endPara(); continue; }
+    if (t.text === "<fin>") continue;
+    if (t.is_final) addFinal(t.text); else live += t.text;
+  }
+  setLive(live);
+  follow();
+}
+
+// スライダーの位置（0〜100）と文字サイズの対応。どこを動かしても同じ割合で大きくなる
+const slider = $("size"), RANGE = SIZE.max / SIZE.min;
+const pxAt  = v  => Math.round(SIZE.min * RANGE ** (v / 100));
+const posOf = px => Math.round(100 * Math.log(px / SIZE.min) / Math.log(RANGE));
+function applySize(){
+  const px = pxAt(slider.value);
+  // 前の文字を読み返している時は、読んでいる行を動かさない
+  const top = view.getBoundingClientRect().top;
+  const mark = stick ? null : [...view.children].find(p => p.getBoundingClientRect().bottom > top);
+  const before = mark?.getBoundingClientRect().top;
+  document.documentElement.style.setProperty("--size", px + "px");
+  slider.parentElement.style.setProperty("--p", slider.value / 100);
+  slider.setAttribute("aria-valuetext", px + "ピクセル");
+  if (mark) view.scrollTop += mark.getBoundingClientRect().top - before;
+  follow();
+}
+slider.oninput = applySize;
+slider.onchange = () => store.set(K_SIZE, pxAt(slider.value));
+$("clear").onclick = () => {
+  if (!view.querySelector("p:not(#empty)")) return;
+  if (!confirm("文字をすべて消しますか？")) return;
+  view.querySelectorAll("p:not(#empty)").forEach(p => p.remove());
+  cur = null; stick = true;
+  $("empty").hidden = false;
+  follow();
+};
+
+/* ===== 状態の表示 ===== */
+let state = "idle";     // idle / starting / recording / stopping
+function setState(s, label){
+  state = s;
+  document.body.classList.toggle("recording", s === "recording");
+  $("state").textContent = label ?? { idle: "停止中", starting: "準備中…", recording: "録音中", stopping: "終了中…" }[s];
+  $("rec").textContent = s === "recording" ? "停止" : s === "starting" ? "準備中…" : s === "stopping" ? "終了中…" : "録音開始";
+  $("rec").disabled = s === "starting" || s === "stopping";
+  if (s === "idle") $("left").textContent = "";
+}
+function message(t){ $("msg").textContent = t || ""; $("msg").hidden = !t; }
+
+/* ===== マイク ===== */
+// マイクの音を 16kHz・16bit・モノラルに変換し、0.1秒ごとに渡す
+const WORKLET = `
+class Pcm extends AudioWorkletProcessor {
+  constructor(o){ super(); this.r = sampleRate / o.processorOptions.rate; this.len = Math.round(o.processorOptions.rate / 10);
+    this.b = new Int16Array(this.len); this.n = 0; this.a = 0; this.c = 0; this.p = 0; this.e = 0; }
+  process(inputs){
+    const ch = inputs[0][0];
+    if (ch) for (let i = 0; i < ch.length; i++) {
+      this.a += ch[i]; this.c++; this.p++;
+      if (this.p >= this.r) {
+        this.p -= this.r;
+        const v = Math.max(-1, Math.min(1, this.a / this.c)); this.a = 0; this.c = 0;
+        this.b[this.n++] = v < 0 ? v * 32768 : v * 32767; this.e += v * v;
+        if (this.n === this.len) {
+          this.port.postMessage({ pcm: this.b.buffer, level: Math.sqrt(this.e / this.len) }, [this.b.buffer]);
+          this.b = new Int16Array(this.len); this.n = 0; this.e = 0;
+        }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("pcm", Pcm);`;
+
+let mic = null;         // {stream, ctx, rate}
+async function openMic(onChunk){
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true }
+  });
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  mic = { stream, ctx, rate: Math.min(16000, ctx.sampleRate) };
+  if (ctx.state !== "running") await ctx.resume();
+  const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
+  try { await ctx.audioWorklet.addModule(url); }
+  catch { await ctx.audioWorklet.addModule("data:text/javascript," + encodeURIComponent(WORKLET)); }  // ファイルを直接開いた時用
+  finally { URL.revokeObjectURL(url); }
+  const node = new AudioWorkletNode(ctx, "pcm", {
+    channelCount: 1, channelCountMode: "explicit", processorOptions: { rate: mic.rate }
+  });
+  node.port.onmessage = e => onChunk(e.data.pcm, e.data.level);
+  let last = ctx.createMediaStreamSource(stream);
+  if (mic.rate < ctx.sampleRate) for (let i = 0; i < 2; i++) {   // 折り返し雑音を防ぐ
+    const f = new BiquadFilterNode(ctx, { type: "lowpass", frequency: 7200 });
+    last = last.connect(f);
+  }
+  last.connect(node).connect(ctx.destination);                   // 出力は無音
+  stream.getAudioTracks()[0].onended = () => stop("マイクが切れたため、止まりました。");
+}
+function closeMic(){
+  if (!mic) return;
+  mic.stream.getTracks().forEach(t => { t.onended = null; t.stop(); });
+  mic.ctx.close().catch(() => {});
+  mic = null;
+}
+
+/* 録音中は画面を消さない */
+let lock = null;
+async function keepAwake(){
+  try { lock = await navigator.wakeLock?.request("screen"); } catch {}
+  if (state !== "recording") letSleep();
+}
+function letSleep(){ lock?.release().catch(() => {}); lock = null; }
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || state !== "recording") return;
+  keepAwake();
+  mic?.ctx.resume().catch(() => {});
+  tick();
+});
+
+/* ===== Soniox との通信 ===== */
+let ws = null, ready = false, queue = [], tries = 0, everOpen = false, lastMsg = 0;
+let deadline = 0, ticker = 0, retry = 0, finishTimer = 0, stopNote = "";
+
+const FATAL = {
+  400: "設定に問題があり、つながりませんでした。",
+  401: "APIキーが正しくありません。「設定」から入れ直してください。",
+  402: "Soniox の残高、または利用上限に達しています。",
+  403: "この APIキーでは、リアルタイム文字おこしを使えません。"
+};
+
+function connect(){
+  let sock;
+  try {
+    // ブラウザではヘッダーを付けられないため、キーはサブプロトコルで渡す
+    sock = new WebSocket(URL_WS, ["soniox-api-key", store.get(K_KEY)]);
+  } catch { stop("APIキーの形式が正しくありません。「設定」から入れ直してください。"); return; }
+  ws = sock; ready = false; lastMsg = Date.now();
+
+  sock.onopen = () => {
+    if (sock !== ws) return;
+    sock.send(JSON.stringify({
+      model: MODEL, audio_format: "pcm_s16le", sample_rate: mic?.rate ?? 16000, num_channels: 1,
+      language_hints: LANGS, enable_endpoint_detection: true
+    }));
+    queue.forEach(b => sock.send(b)); queue = [];
+    ready = true; everOpen = true; lastMsg = Date.now();
+    if (state === "recording") setState("recording");
+    if (state === "stopping") sock.send("");
+  };
+  sock.onmessage = e => {
+    if (sock !== ws) return;
+    lastMsg = Date.now();
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    if (m.error_code) {
+      console.warn("Soniox", m.error_code, m.error_type, m.error_message);
+      if (FATAL[m.error_code]) {
+        dropSocket();
+        const note = FATAL[m.error_code] + (m.error_code === 400 ? "（" + (m.error_message || "") + "）" : "");
+        if (state === "stopping") { stopNote = note; finish(); } else stop(note);
+      } else lost();
+      return;
+    }
+    if (m.tokens) { if (m.tokens.length) tries = 0; showTokens(m.tokens); }
+    if (m.finished) { if (state === "stopping") finish(); else lost(); }
+  };
+  sock.onclose = () => { if (sock === ws) lost(); };
+}
+function dropSocket(){
+  const s = ws; ws = null; ready = false;
+  if (s) { s.onopen = s.onmessage = s.onclose = null; try { s.close(); } catch {} }
+}
+function lost(){                 // 途中で切れたら、つなぎ直す
+  dropSocket(); commitLive();
+  if (state === "stopping") return finish();
+  if (state !== "recording") return;
+  if (tries >= (everOpen ? 6 : 2)) return stop("つながりませんでした。インターネット接続と APIキーを確認してください。");
+  setState("recording", "接続し直しています…");
+  clearTimeout(retry);
+  retry = setTimeout(() => { if (state === "recording") connect(); }, Math.min(8000, 500 * 2 ** tries++));
+}
+
+function onChunk(pcm, level){
+  if (state !== "recording") return;
+  $("dot").style.setProperty("--level", (0.8 + Math.min(1, level * 9)).toFixed(2));
+  if (ready && ws?.readyState === WebSocket.OPEN) ws.send(pcm);
+  else { queue.push(pcm); if (queue.length > 100) queue.shift(); }   // 最大10秒ためる
+  if (Date.now() >= deadline) tick();
+}
+
+let beat = 0;
+function tick(){
+  if (state !== "recording") return;
+  const rest = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  $("left").textContent = `残り ${Math.floor(rest / 60)}:${String(rest % 60).padStart(2, "0")}`;
+  if (rest === 0) return stop(`${LIMIT_MIN}分たったので、止まりました。続けるときは「録音開始」を押してください。`);
+  if (ws && Date.now() - lastMsg > 15000) return lost();             // 応答なし
+  if (ready && ++beat % 5 === 0) ws.send('{"type":"ping"}');
+}
+
+/* ===== 開始と停止 ===== */
+async function start(){
+  message("");
+  if (!store.get(K_KEY)) return openSettings();
+  if (!navigator.mediaDevices?.getUserMedia)
+    return message("このままではマイクを使えません。https:// で始まるアドレスで開いてください。");
+  setState("starting");
+  queue = []; tries = 0; everOpen = false; stopNote = ""; beat = 0; stick = true;
+  try {
+    await openMic(onChunk);
+  } catch (e) {
+    closeMic(); setState("idle");
+    console.warn(e);
+    return message(
+      e.name === "NotAllowedError" ? "マイクの使用が許可されていません。ブラウザの設定で、マイクを許可してください。" :
+      e.name === "NotFoundError"   ? "マイクが見つかりません。" :
+      e.name === "NotReadableError" ? "ほかのアプリがマイクを使っています。閉じてから、もう一度押してください。" :
+      "マイクを開始できませんでした。（" + e.name + "）");
+  }
+  deadline = Date.now() + LIMIT_MIN * 60000;
+  setState("recording");
+  tick();
+  ticker = setInterval(tick, 1000);
+  keepAwake();
+  connect();
+}
+function stop(note = ""){
+  if (state !== "recording") return;
+  stopNote = note;
+  setState("stopping");
+  clearInterval(ticker); clearTimeout(retry);
+  closeMic(); letSleep();
+  if (!ws) return finish();
+  if (ready && ws.readyState === WebSocket.OPEN) ws.send("");        // 空文字＝音声の終わり
+  finishTimer = setTimeout(finish, 5000);                            // 残りの文字を待つ
+}
+function finish(){
+  clearTimeout(finishTimer);
+  dropSocket(); commitLive(); queue = [];
+  setState("idle");
+  message(stopNote);
+  follow();
+}
+$("rec").onclick = () => state === "recording" ? stop() : state === "idle" && start();
+
+/* ===== 設定 ===== */
+function keyError(t){ $("keyErr").textContent = t || ""; $("keyErr").hidden = !t; }
+function openSettings(){
+  keyError(""); $("key").value = store.get(K_KEY) || "";
+  $("delKey").hidden = !store.get(K_KEY);
+  $("set").showModal();
+}
+$("openSet").onclick = openSettings;
+$("closeSet").onclick = () => $("set").close();
+$("delKey").onclick = () => { store.del(K_KEY); $("key").value = ""; $("delKey").hidden = true; };
+$("setForm").onsubmit = e => {
+  const k = $("key").value.replace(/\s+/g, "");
+  if (!/^[\w!#$%&'*+.^`|~-]+$/.test(k)) {
+    e.preventDefault();
+    return keyError(k ? "使えない文字が入っています。キーだけを貼り付けてください。" : "APIキーを入力してください。");
+  }
+  store.set(K_KEY, k); message("");
+};
+
+slider.value = posOf(Math.min(SIZE.max, Math.max(SIZE.min, Number(store.get(K_SIZE)) || SIZE.start)));
+applySize();
+if (!store.get(K_KEY)) openSettings();
+}
+</script>
+</body>
+</html>
