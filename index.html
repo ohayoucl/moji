@@ -15,12 +15,14 @@
   --live:#0a4a9e; --rec:#c2241a; --rec-ink:#ffffff; --stop:#0d1117; --stop-ink:#ffffff;
   --warn-bg:#fff0b8; --warn-ink:#3d2e00;
   --size:44px;
+  --s1:#00695c; --s2:#9c3d00; --s3:#7b1fa2; --s4:#ad1457; --s5:#4a5f00; --s6:#5d4037;
 }
 @media (prefers-color-scheme:dark){
   :root{
     --bg:#000000; --ink:#ffffff; --sub:#b4bdc9; --line:#3a4350; --panel:#171c23;
     --live:#ffe04a; --rec:#d6362b; --rec-ink:#ffffff; --stop:#ffffff; --stop-ink:#000000;
     --warn-bg:#4a3a00; --warn-ink:#fff0b8;
+    --s1:#5fe0c8; --s2:#ffab6b; --s3:#d9a6ff; --s4:#ff94bd; --s5:#bfe060; --s6:#d8b8a8;
   }
 }
 *{box-sizing:border-box}
@@ -63,6 +65,17 @@ header{
   line-break:strict; word-break:auto-phrase; overflow-wrap:anywhere;
 }
 #view .live{color:var(--live)}
+/* 話している人：左の線と名札を同じ色にする。名札は、人が替わった時だけ出す */
+#view .by{border-left:8px solid var(--who); padding-left:16px}
+#view .who{
+  display:block; width:fit-content; max-width:100%; min-height:44px; margin:0 0 .3em; padding:4px 16px;
+  border:0; border-radius:12px; background:var(--who); color:var(--bg);
+  font-size:max(18px,calc(var(--size) * .5)); font-weight:700; line-height:1.3; text-align:left;
+}
+#view .cut{
+  display:block; margin:.6em 0; padding-top:.6em; border-top:2px solid var(--line);
+  color:var(--sub); font-size:18px;
+}
 #empty{color:var(--sub)}
 #stage{position:relative; flex:1; min-height:0}
 header,#msg,footer{flex:none}
@@ -176,6 +189,19 @@ input{
   </form>
 </dialog>
 
+<dialog id="nameDlg" aria-labelledby="nameTitle">
+  <form method="dialog" id="nameForm">
+    <h2 id="nameTitle"></h2>
+    <label for="name">名前</label>
+    <input id="name" type="text" maxlength="20" autocomplete="off">
+    <p>空のまま保存すると、番号の表示に戻ります。</p>
+    <div class="row">
+      <button type="submit" class="main">保存する</button>
+      <button type="button" id="closeName">閉じる</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
 "use strict";
 {
@@ -183,6 +209,7 @@ input{
 const LIMIT_MIN = 15;                       // 自動で止まるまでの分数
 const MODEL     = "stt-rt-v6";              // Soniox のリアルタイム用モデル
 const LANGS     = ["ja"];                   // 話される言語
+const PARA_LEN  = 60;                       // 同じ人が話し続けた時、この文字数を超えた文の終わりで段落を分ける
 const SIZE      = { min: 24, max: 120, start: 44 };  // 文字サイズ（px）
 const URL_WS    = "wss://stt-rt.soniox.com/transcribe-websocket";
 
@@ -200,7 +227,10 @@ const K_KEY = "moji.sonioxKey", K_SIZE = "moji.size";
 /* ===== 文字の表示 ===== */
 const view = $("view");
 let stick = true;      // 一番下に追従するか
-let cur = null;        // 書き込み中の段落 {p, fin, live}
+let cur = null;        // 確定した文字を書き込み中の段落 {p, fin, live, spk}
+let temps = [];        // 未確定の文字だけの段落。文字が届くたびに作り直す
+let session = 0;       // 接続の通し番号。話者の番号は、接続ごとに 1 から振り直される
+const names = {};      // 付けた名前。"接続番号:話者番号" → 名前
 
 function toBottom(){ view.scrollTop = view.scrollHeight; }
 function follow(){ if (stick) toBottom(); $("toEnd").hidden = stick; }
@@ -213,45 +243,97 @@ view.addEventListener("scroll", () => {
 $("toEnd").onclick = () => { stick = true; follow(); };
 new ResizeObserver(() => { vw = view.clientWidth; vh = view.clientHeight; follow(); }).observe(view);
 
-function para(){
-  if (!cur) {
-    $("empty").hidden = true;
-    const p = document.createElement("p"), fin = document.createElement("span"), live = document.createElement("span");
-    live.className = "live";
-    p.append(fin, live);
-    view.append(p);
-    cur = { p, fin, live };
+const nameOf = id => names[id] || "話者" + id.split(":")[1];
+function newPara(spk){
+  $("empty").hidden = true;
+  const p = document.createElement("p"), fin = document.createElement("span"), live = document.createElement("span");
+  live.className = "live";
+  if (spk) {
+    const id = session + ":" + spk;
+    const before = [...view.querySelectorAll("p.by")].pop()?.dataset.by;
+    p.className = "by"; p.dataset.by = id;
+    p.style.setProperty("--who", `var(--s${((parseInt(spk) || 1) - 1) % 6 + 1})`);
+    if (before && before.split(":")[0] !== String(session)) {
+      const cut = document.createElement("span");
+      cut.className = "cut"; cut.textContent = "ここから、話者の番号を振り直しています";
+      p.append(cut);
+    }
+    if (before !== id) {
+      const who = document.createElement("button");
+      who.type = "button"; who.className = "who"; who.textContent = nameOf(id);
+      who.title = "押すと名前を付けられます";
+      who.onclick = () => openName(id);
+      p.append(who);
+    }
   }
-  return cur;
+  p.append(fin, live);
+  view.append(p);
+  return { p, fin, live, spk };
 }
-function addFinal(text){
-  if (!cur) text = text.trimStart();
-  if (text) para().fin.textContent += text;
+// その文字を話した人。空白だけの文字や、話者の情報がない文字は、直前の人の続きとみなす
+const speakerOf = (t, now) => now && (!t.speaker || !t.text.trim()) ? now.spk : String(t.speaker ?? "");
+function addFinal(t){
+  const spk = speakerOf(t, cur);
+  if (cur && cur.spk !== spk) endPara();
+  const text = cur ? t.text : t.text.trimStart();
+  if (!text) return;
+  cur ??= newPara(spk);
+  cur.fin.textContent += text;
+  if (cur.fin.textContent.length >= PARA_LEN && /[。！？!?]\s*$/.test(text)) endPara();
 }
-function setLive(text){
-  if (!cur) text = text.trimStart();
-  if (text || cur) para().live.textContent = text;
+function clearLive(){
+  if (cur) cur.live.textContent = "";
+  temps.forEach(x => x.p.remove()); temps = [];
+}
+function showLive(tokens){
+  let at = cur;
+  for (const t of tokens) {
+    const spk = speakerOf(t, at), same = at && at.spk === spk;
+    const text = same ? t.text : t.text.trimStart();
+    if (!text) continue;
+    if (!same) temps.push(at = newPara(spk));
+    at.live.textContent += text;
+  }
 }
 function endPara(){
-  if (!cur) return;
-  cur.live.textContent = "";
-  if (!cur.fin.textContent.trim()) cur.p.remove();
+  if (cur && !cur.fin.textContent.trim()) cur.p.remove();
   cur = null;
 }
 function commitLive(){          // 通信が切れた時、未確定の文字を残す
-  if (cur) { cur.fin.textContent += cur.live.textContent; endPara(); }
+  for (const x of cur ? [cur, ...temps] : temps) {
+    x.fin.textContent += x.live.textContent; x.live.textContent = "";
+  }
+  temps = []; endPara();
 }
 function showTokens(tokens){
-  let live = "";
-  if (cur) cur.live.textContent = "";
+  const live = [];
+  clearLive();
   for (const t of tokens) {
     if (t.text === "<end>") { endPara(); continue; }
     if (t.text === "<fin>") continue;
-    if (t.is_final) addFinal(t.text); else live += t.text;
+    if (t.is_final) addFinal(t); else live.push(t);
   }
-  setLive(live);
+  showLive(live);
   follow();
 }
+
+/* 話している人に名前を付ける */
+let naming = "";
+function openName(id){
+  naming = id;
+  $("nameTitle").textContent = "「" + nameOf(id) + "」の名前";
+  $("name").value = names[id] || "";
+  $("nameDlg").showModal();
+}
+$("closeName").onclick = () => $("nameDlg").close();
+$("nameForm").onsubmit = () => {
+  names[naming] = $("name").value.trim();
+  for (const p of view.querySelectorAll("p.by")) {
+    const who = p.querySelector(".who");
+    if (who && p.dataset.by === naming) who.textContent = nameOf(naming);
+  }
+  follow();
+};
 
 // スライダーの位置（0〜100）と文字サイズの対応。どこを動かしても同じ割合で大きくなる
 const slider = $("size"), RANGE = SIZE.max / SIZE.min;
@@ -275,7 +357,7 @@ $("clear").onclick = () => {
   if (!view.querySelector("p:not(#empty)")) return;
   if (!confirm("文字をすべて消しますか？")) return;
   view.querySelectorAll("p:not(#empty)").forEach(p => p.remove());
-  cur = null; stick = true;
+  cur = null; temps = []; stick = true;
   $("empty").hidden = false;
   follow();
 };
@@ -385,10 +467,11 @@ function connect(){
     if (sock !== ws) return;
     sock.send(JSON.stringify({
       model: MODEL, audio_format: "pcm_s16le", sample_rate: mic?.rate ?? 16000, num_channels: 1,
-      language_hints: LANGS, enable_endpoint_detection: true
+      language_hints: LANGS,
+      enable_speaker_diarization: true   // 発話の区切りの自動検出は、話者分離の精度を下げるため使わない
     }));
     queue.forEach(b => sock.send(b)); queue = [];
-    ready = true; everOpen = true; lastMsg = Date.now();
+    session++; ready = true; everOpen = true; lastMsg = Date.now();
     if (state === "recording") setState("recording");
     if (state === "stopping") sock.send("");
   };
